@@ -39,7 +39,9 @@ Run =M-x firstpick-clear-cache= to forget the session's choices.
 After changing the candidate list, Firstpick runs
 =firstpick-after-update-hook= with the minibuffer current and no arguments.
 A listener can request redisplay. The frontend determines when its list
-changes on screen.
+changes on screen. If a listener or cancellation function signals an error
+or quit, Firstpick keeps the prompt usable. Pressing =C-g= still cancels
+the prompt. Providers should release callbacks when work ends.
 
 The example uses a timer to simulate I/O. Expensive work in a timer still
 blocks the Emacs event loop. A subprocess or an asynchronous WASM worker can
@@ -88,7 +90,8 @@ Run =make test check= before release. [[file:../.github/workflows/check.yml][CI]
 and pull requests. The [[file:../test/test-firstpick.el][work contracts]] reject a scan past the first page,
 allocation growth with the input size and excess duplicate handling during
 delivery. The [[file:../test/bench-firstpick.el][benchmark]] checks the ordered results of first-page preparation,
-full delivery and prefix search at 100 and 100,000 candidates.
+full delivery and prefix search at 100 and 100,000 candidates. It measures
+the first page with empty history and with 100 choices across two contexts.
 
 To compare a runtime change, run the current driver twice with the same
 Emacs executable. Set =BASE= to the starting revision.

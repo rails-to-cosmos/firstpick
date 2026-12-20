@@ -49,6 +49,24 @@ up to the configured number of context and label pairs. Repeating the same
 choice in a context moves it to the front. History uses recency, with no
 frequency counter or disk storage. Emacs maintains its own minibuffer history.
 
+## When a request ends
+
+Suppose you type `Tr`, then `Trav`. Firstpick disconnects the old callback
+before asking the provider to cancel the search for `Tr`. If the worker
+retains that callback, it cannot publish or keep the results for `Trav`
+alive. Delivery also disconnects the callback before listeners run.
+
+The idle timer and the provider callback share one reference to the
+session and its request. Firstpick clears both fields on delivery,
+replacement or exit. Emacs can retain recently fired timers for debugging
+without keeping the closed prompt and its candidates alive.
+
+An error or quit from a cancellation function or update listener cannot
+stop the next query. Pressing `C-g` exits the prompt and releases its
+source even if cancellation fails. Open the picker again and the previous
+choices are intact. The prompt receives copies of remembered strings so
+a frontend editing a displayed label cannot rewrite history.
+
 ## Verification
 
 Try the [timer example](../guide.org) and run the [ERT cases](../../test/test-firstpick.el)
@@ -60,6 +78,9 @@ experiments with larger collections.
 On a push or pull request, [CI](../../.github/workflows/check.yml) runs
 source tests, then compiles a private copy and runs the same contracts on
 bytecode. A first-page scan beyond 100 entries fails the bounded-work test.
+The remembered-page workload puts 50 recent choices from a different
+context ahead of 50 from the current one in history. The displayed page
+must put the current context first and keep the order within each group.
 A duplicate-heavy delivery exercises the cost of merging results in order.
 
 The [benchmark](../../test/bench-firstpick.el) then checks each result
@@ -110,6 +131,13 @@ filters the resulting table. A frontend that tracks a highlight must restore
 it by label when the input still matches. The [Icomplete test](../../test/test-firstpick.el)
 selects `bravo`, adds `charlie`, then verifies that pressing return still
 accepts `bravo`. The selection listener belongs to the test.
+
+Accepting `Zebra-original` can replace `Z` in two edits. Firstpick keeps
+the previous set of labels through that command so it can recognize the
+exact choice while the visible list resets to the first page. It drops the
+old set at the end of the command. The completion table only needs the
+visible candidates and the pending choice. Keeping the table after exit
+does not keep the provider alive.
 
 If the text changes to `Ze` and back to `Z`, only the latest request may
 publish. Checking the text alone would allow the first reply to overwrite

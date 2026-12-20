@@ -14,6 +14,85 @@
 (defconst firstpick-test--source
   (expand-file-name "../firstpick.el" (file-name-directory load-file-name)))
 
+(ert-deftest firstpick-timer-history-releases-closed-prompt ()
+  (let ((labels (make-hash-table :weakness 'key))
+        (read-choice (symbol-function 'firstpick-read))
+        (idle-timer (symbol-function 'run-with-idle-timer))
+        timer-idle-list timer-event-last timer-event-last-1 timer-event-last-2)
+    ;; Use a real idle timer so Emacs records its arguments in timer history.
+    (cl-letf (((symbol-function 'firstpick-read)
+               (lambda (&rest args)
+                 (cl-letf (((symbol-function 'run-with-idle-timer) idle-timer))
+                   (apply read-choice args)))))
+      (condition-case nil
+          (firstpick-test--session
+           (make-symbol "source")
+           (lambda (deliver)
+             (let ((label (make-string 100000 ?x)))
+               (puthash label t labels)
+               (funcall deliver (list label))))
+           (lambda (_)
+             (timer-event-handler (car timer-idle-list))
+             (should (= 2 (length (all-completions "" minibuffer-completion-table))))
+             (abort-recursive-edit)))
+        (quit nil)))
+    (garbage-collect)
+    (should timer-event-last)
+    (should (zerop (hash-table-count labels)))))
+
+(ert-deftest firstpick-stale-callback-releases-later-results ()
+  (let ((labels (make-hash-table :weakness 'key)) stale)
+    (condition-case nil
+        (firstpick-test--session
+         (make-symbol "source")
+         (lambda (text deliver)
+           (if (equal text "x")
+               (progn (puthash text t labels) (setq stale deliver))
+             (let ((label (make-string 100000 ?x)))
+               (puthash label t labels)
+               (funcall deliver (list label))))
+           nil)
+         (lambda (start)
+           (insert "x")
+           (funcall start)
+           (should (= (hash-table-count labels) 1))
+           (insert "x")
+           (funcall start)
+           (should (= 2 (length (all-completions "" minibuffer-completion-table))))
+           (abort-recursive-edit))
+         nil :query t)
+      (quit nil))
+    (garbage-collect)
+    (funcall stale '("late"))
+    (should (zerop (hash-table-count labels)))))
+
+(defun firstpick-test--tracked-provider (objects)
+  "Return a provider holding a unique object tracked weakly by OBJECTS."
+  (let ((payload (vector "result")))
+    (puthash payload t objects)
+    (lambda (deliver) (funcall deliver (list (aref payload 0))))))
+
+(ert-deftest firstpick-retained-table-releases-provider ()
+  (let ((objects (make-hash-table :weakness 'key)) table)
+    (firstpick-test--session
+     (make-symbol "source") (firstpick-test--tracked-provider objects)
+     (lambda (start)
+       (setq table minibuffer-completion-table)
+       (funcall start)
+       (should (= (hash-table-count objects) 1))
+       (insert "result")
+       (exit-minibuffer)))
+    (garbage-collect)
+    (should (test-completion "result" table))
+    (should (zerop (hash-table-count objects)))))
+
+(ert-deftest firstpick-cached-labels-survive-consumer-mutation ()
+  (let ((source (make-symbol "source")))
+    (firstpick-test--choose source :initial '("alpha") :choice "alpha")
+    (dolist (context (list major-mode (make-symbol "other")))
+      (aset (car (firstpick-test--choose source :context context)) 0 ?x)
+      (should (equal (firstpick-test--choose source) '("alpha"))))))
+
 (ert-deftest firstpick-core-is-frontend-independent ()
   (with-temp-buffer
     (insert-file-contents firstpick-test--source)
@@ -49,6 +128,19 @@ Return the candidates offered before the provider runs.  Quit if CHOICE is nil."
                    '("blue" "green")))
     (should-not (firstpick-test--choose (make-symbol "other")))
     (should-not (firstpick-test--choose source :generation 2))))
+
+(ert-deftest firstpick-applies-the-current-limit-before-ranking-history ()
+  (let ((source (make-symbol "source"))
+        (firstpick-cache-size 3))
+    (dolist (entry '((a . "a") (b . "b") (b . "c")))
+      (firstpick-test--choose source :context (car entry)
+                              :initial (list (cdr entry)) :choice (cdr entry)))
+    (should (equal (firstpick-test--choose source :context 'c) '("c" "b" "a")))
+    (setq firstpick-cache-size 2)
+    (should (equal (firstpick-test--choose source :context 'a) '("c" "b")))
+    (setq firstpick-cache-size 0)
+    (should (equal (firstpick-test--choose source :initial '("x" "x" "y"))
+                   '("x" "y")))))
 
 (ert-deftest firstpick-first-page-work-contract ()
   (let* ((firstpick-cache-size 100)
@@ -284,6 +376,70 @@ Return the candidates offered before the provider runs.  Quit if CHOICE is nil."
      '("alpha" "beta" "overflow") :query t)
     (should (equal cancelled '("zeb" "ze")))
     (should (equal (firstpick-test--choose source) '("zebra")))))
+
+(defun firstpick-test--listener-failure (failure)
+  "Check subsequent queries after a listener signals FAILURE during an edit."
+  (let (queries failed)
+    (firstpick-test--session
+     (make-symbol "source")
+     (lambda (text deliver)
+       (push text queries)
+       (funcall deliver '("abacus")))
+     (lambda (start)
+       (funcall start)
+       (add-hook 'firstpick-after-update-hook
+                 (lambda ()
+                   (unless failed
+                     (setq failed t)
+                     (signal failure '("Listener failed"))))
+                 nil t)
+       (condition-case nil (insert "a")
+         (quit (ert-fail "Listener interrupted input")))
+       (should failed)
+       (funcall start)
+       (insert "b")
+       (funcall start)
+       (should (equal queries '("ab" "a" "")))
+       (should (test-completion "abacus" minibuffer-completion-table))
+       (minibuffer-complete-and-exit)
+       (ert-fail "Expected unique match to exit"))
+     nil :query t)))
+
+(ert-deftest firstpick-listener-error-preserves-subsequent-queries ()
+  (firstpick-test--listener-failure 'error))
+
+(ert-deftest firstpick-listener-quit-preserves-subsequent-queries ()
+  (firstpick-test--listener-failure 'quit))
+
+(ert-deftest firstpick-cancel-quit-preserves-replacement-query ()
+  (let (queries)
+    (firstpick-test--session
+     (make-symbol "source")
+     (lambda (text _deliver)
+       (push text queries)
+       (when (string-empty-p text) (lambda () (signal 'quit nil))))
+     (lambda (start)
+       (funcall start)
+       (condition-case nil (insert "s")
+         (quit (ert-fail "Cancellation interrupted input")))
+       (funcall start)
+       (insert "eed")
+       (funcall start)
+       (exit-minibuffer))
+     nil :query t)
+    (should (equal queries '("seed" "s" "")))))
+
+(ert-deftest firstpick-cancel-quit-preserves-prompt-cleanup ()
+  (let ((source (make-symbol "source")) cancelled)
+    (condition-case nil
+        (progn
+          (firstpick-test--session
+           source (lambda (_) (lambda () (setq cancelled t) (signal 'quit nil)))
+           (lambda (start) (funcall start) (abort-recursive-edit)))
+          (ert-fail "Expected user quit"))
+      (quit nil))
+    (should cancelled)
+    (should-not (gethash source firstpick--cache))))
 
 (provide 'test-firstpick)
 ;;; test-firstpick.el ends here

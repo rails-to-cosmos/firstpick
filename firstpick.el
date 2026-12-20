@@ -1,6 +1,6 @@
 ;;; firstpick.el --- Lazy completion with remembered choices -*- lexical-binding: t; -*-
 
-;; Version: 0.1.0.0.20261220.2
+;; Version: 0.1.0.0.20261220.3
 ;; URL: https://github.com/rails-to-cosmos/firstpick
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: convenience
@@ -26,12 +26,17 @@ as given to `firstpick-read'."
 
 (defvar firstpick-after-update-hook nil
   "Normal hook run in the owning minibuffer after asynchronous updates.
-Run after invalidating Emacs's completion cache.  Hook errors follow the
-provider callback's calling context.")
+Run after invalidating Emacs's completion cache.  Report listener errors
+and quits without interrupting the prompt.")
 
 (cl-defstruct firstpick--source generation history (active 0))
-(cl-defstruct firstpick--request text timer cancel delivered)
+(cl-defstruct firstpick--request text timer cancel delivered connection)
+(cl-defstruct firstpick--table-state candidates pending-choice)
+(cl-defstruct firstpick--session
+  source state origin provider initial query buffer request seed table-state
+  current-labels pre-edit-labels)
 
+(defvar-local firstpick--active-session nil)
 (defvar firstpick--cache (make-hash-table :test #'equal))
 
 (defun firstpick-clear-cache ()
@@ -64,15 +69,16 @@ Record each string in the optional hash table SEEN."
 
 (defun firstpick--seed (state context initial)
   "Order STATE's choices for CONTEXT before fallback choices and INITIAL."
-  (let ((history (firstpick--limited (firstpick--source-history state))) local)
-    (dolist (entry history)
-      (when (equal context (car entry))
-        (push (cdr entry) local)))
-    (if (zerop firstpick-cache-size)
-        (firstpick--unique initial)
+  (if (zerop firstpick-cache-size)
+      (firstpick--unique initial)
+    (let (local fallback)
+      (cl-loop for entry in (firstpick--source-history state)
+               repeat firstpick-cache-size
+               for label = (copy-sequence (cdr entry))
+               do (if (equal context (car entry)) (push label local) (push label fallback)))
       (firstpick--limited
-       (firstpick--unique (append (nreverse local) (mapcar #'cdr history)
-                                  (firstpick--limited initial)))))))
+       (firstpick--unique (nconc (nreverse local) (nreverse fallback)
+                                 (firstpick--limited initial)))))))
 
 (defun firstpick--remember (state context choice)
   "Remember CHOICE for CONTEXT in STATE as the most recent selection."
@@ -81,16 +87,168 @@ Record each string in the optional hash table SEEN."
           (firstpick--limited
            (cons entry (remove entry (firstpick--source-history state)))))))
 
+(defun firstpick--disconnect (request)
+  "Detach REQUEST from timer and provider callbacks."
+  (let ((connection (firstpick--request-connection request)))
+    (when connection
+      (setcar connection nil)
+      (setcdr connection nil)
+      (setf (firstpick--request-connection request) nil))))
+
 (defun firstpick--stop (request)
   "Stop REQUEST's timer and cancel unfinished provider work."
   (when request
+    (firstpick--disconnect request)
     (let ((timer (firstpick--request-timer request))
           (cancel (firstpick--request-cancel request)))
       (setf (firstpick--request-timer request) nil
             (firstpick--request-cancel request) nil)
       (when timer (cancel-timer timer))
       (when (and (functionp cancel) (not (firstpick--request-delivered request)))
-        (ignore-errors (funcall cancel))))))
+        (condition-case nil (funcall cancel)
+          ((error quit) nil))))))
+
+(defun firstpick--current-p (session)
+  "Return non-nil while SESSION owns the current source generation."
+  (let ((state (firstpick--session-state session)))
+    (and state (eq state (gethash (firstpick--session-source session) firstpick--cache)))))
+
+(defun firstpick--active-p (session request)
+  "Return non-nil while REQUEST owns SESSION's current input."
+  (let ((buffer (firstpick--session-buffer session)))
+    (and (firstpick--current-p session)
+         (eq request (firstpick--session-request session))
+         (buffer-live-p buffer)
+         (or (not (firstpick--session-query session))
+             (equal (firstpick--request-text request)
+                    (with-current-buffer buffer (minibuffer-contents-no-properties)))))))
+
+(defun firstpick--refresh (session)
+  "Invalidate standard completion and notify listeners in SESSION's minibuffer."
+  (with-current-buffer (firstpick--session-buffer session)
+    (completion--flush-all-sorted-completions)
+    (condition-case err (run-hooks 'firstpick-after-update-hook)
+      ((error quit) (message "Firstpick update hook failed: %s" (error-message-string err))))))
+
+(defun firstpick--deliver (session request results)
+  "Publish RESULTS if REQUEST still owns SESSION's input."
+  (if (not (firstpick--active-p session request))
+      (firstpick--disconnect request)
+    (let* ((table (firstpick--session-table-state session))
+           (query (firstpick--session-query session))
+           (initial (unless query (firstpick--session-initial session)))
+           (labels (when query (make-hash-table :test #'equal)))
+           (candidates (firstpick--unique (append (firstpick--session-seed session) initial results)
+                                          labels)))
+      (setf (firstpick--table-state-candidates table) candidates
+            (firstpick--table-state-pending-choice table) nil
+            (firstpick--session-current-labels session) labels
+            (firstpick--session-pre-edit-labels session) nil
+            (firstpick--request-delivered request) t)
+      (firstpick--disconnect request)
+      (firstpick--refresh session))))
+
+(defun firstpick--reply (connection)
+  "Return a provider callback for CONNECTION, a revocable request pair."
+  (lambda (results)
+    (when (car connection)
+      (firstpick--deliver (car connection) (cdr connection) results))))
+
+(defun firstpick--start (connection)
+  "Start the provider if CONNECTION still owns the prompt."
+  (when (car connection)
+    (let* ((session (car connection))
+           (request (cdr connection))
+           (origin (firstpick--session-origin session)))
+      (setf (firstpick--request-timer request) nil)
+      (if (and (firstpick--active-p session request) (buffer-live-p origin))
+          (condition-case err
+              (with-current-buffer origin
+                (let ((provider (firstpick--session-provider session))
+                      (reply (firstpick--reply connection)))
+                  (setf (firstpick--request-cancel request)
+                        (if (firstpick--session-query session)
+                            (funcall provider (firstpick--request-text request) reply)
+                          (funcall provider reply)))
+                  (unless (firstpick--active-p session request) (firstpick--stop request))))
+            (error (message "Firstpick provider failed: %s" (error-message-string err))))
+        (firstpick--disconnect request)))))
+
+(defun firstpick--schedule (session text updated)
+  "Supersede SESSION's request with TEXT and notify listeners if UPDATED."
+  (let ((old (firstpick--session-request session))
+        (request (make-firstpick--request :text text)))
+    (setf (firstpick--session-request session) request)
+    (firstpick--stop old)
+    (when (and updated (firstpick--active-p session request)) (firstpick--refresh session))
+    (when (firstpick--active-p session request)
+      (let ((connection (cons session request)))
+        (setf (firstpick--request-connection request) connection
+              (firstpick--request-timer request)
+              (run-with-idle-timer 0 nil #'firstpick--start connection))))))
+
+(defun firstpick--input-changed (&rest _)
+  "Restore the seed and schedule the current minibuffer input."
+  (let ((session firstpick--active-session) (text (minibuffer-contents-no-properties)))
+    (unless (equal text (firstpick--request-text (firstpick--session-request session)))
+      (let* ((table (firstpick--session-table-state session))
+             (seed (firstpick--session-seed session))
+             (updated (not (equal (firstpick--table-state-candidates table) seed)))
+             (pre-edit (or (firstpick--session-current-labels session)
+                           (firstpick--session-pre-edit-labels session))))
+        (setf (firstpick--session-pre-edit-labels session) pre-edit
+              (firstpick--table-state-pending-choice table) (and pre-edit (gethash text pre-edit) text)
+              (firstpick--table-state-candidates table) seed
+              (firstpick--session-current-labels session) nil)
+        (firstpick--schedule session text updated)))))
+
+(defun firstpick--finish-command ()
+  "Release labels that were available before the current command's edits."
+  (setf (firstpick--session-pre-edit-labels firstpick--active-session) nil))
+
+(defun firstpick--attach (session table)
+  "Bind SESSION to the minibuffer for TABLE and start its first request."
+  (when (eq minibuffer-completion-table table)
+    (setf (firstpick--session-buffer session) (current-buffer))
+    (let ((query (firstpick--session-query session)))
+      (when query
+        (setq firstpick--active-session session)
+        (add-hook 'after-change-functions #'firstpick--input-changed nil t)
+        (add-hook 'post-command-hook #'firstpick--finish-command 90 t))
+      (firstpick--schedule session (when query (minibuffer-contents-no-properties)) nil))))
+
+(defun firstpick--close (session)
+  "Mark SESSION stale, detach its hooks and stop unfinished work."
+  (let ((state (firstpick--session-state session))
+        (source (firstpick--session-source session))
+        (buffer (firstpick--session-buffer session)))
+    (setf (firstpick--session-state session) nil)
+    (unwind-protect
+        (progn
+          (when (and (firstpick--session-query session) (buffer-live-p buffer))
+            (with-current-buffer buffer
+              (when (eq firstpick--active-session session)
+                (remove-hook 'after-change-functions #'firstpick--input-changed t)
+                (remove-hook 'post-command-hook #'firstpick--finish-command t)
+                (kill-local-variable 'firstpick--active-session))))
+          (firstpick--stop (firstpick--session-request session)))
+      (when (and (zerop (cl-decf (firstpick--source-active state)))
+                 (null (firstpick--source-history state))
+                 (eq state (gethash source firstpick--cache)))
+        (remhash source firstpick--cache)))))
+
+(defun firstpick--table (state)
+  "Return a completion table reading only candidate STATE."
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        '(metadata (display-sort-function . identity) (cycle-sort-function . identity))
+      (let ((choice (firstpick--table-state-pending-choice state))
+            (candidates (firstpick--table-state-candidates state)))
+        (complete-with-action action
+                              (if (and (eq action 'lambda) choice (equal string choice))
+                                  (cons choice candidates)
+                                candidates)
+                              string predicate)))))
 
 ;;;###autoload
 (cl-defun firstpick-read (prompt source generation provider &key initial (context major-mode) query)
@@ -114,94 +272,27 @@ exit or when input changes.  Run `firstpick-after-update-hook' after a
 reply or removal of outdated candidates.  Quit propagates without
 learning a choice."
   (let* ((state (firstpick--state source generation))
-         (origin (current-buffer))
-         seed candidates selected labels preceding
-         (table (lambda (string predicate action)
-                  (if (eq action 'metadata)
-                      '(metadata (display-sort-function . identity)
-                                 (cycle-sort-function . identity))
-                    (complete-with-action action
-                                          (if (and (eq action 'lambda) selected (equal string selected))
-                                              (cons selected candidates)
-                                            candidates)
-                                          string predicate))))
-         (live t) buffer request)
+         (table-state (make-firstpick--table-state))
+         (table (firstpick--table table-state))
+         (session (make-firstpick--session :source source :state state :origin (current-buffer)
+                                           :provider provider :initial initial :query query
+                                           :table-state table-state)))
     (cl-incf (firstpick--source-active state))
-    (cl-labels
-        ((current-p ()
-           (and live (eq state (gethash source firstpick--cache))))
-         (input ()
-           (with-current-buffer buffer (minibuffer-contents-no-properties)))
-         (active-p (pending)
-           (and (current-p) (eq request pending) (buffer-live-p buffer)
-                (or (not query) (equal (firstpick--request-text pending) (input)))))
-         (refresh ()
-           (with-current-buffer buffer
-             (completion--flush-all-sorted-completions)
-             (run-hooks 'firstpick-after-update-hook)))
-         (deliver (pending results)
-           (when (and (active-p pending) (not (firstpick--request-delivered pending)))
-             (let* ((seen (when query (make-hash-table :test #'equal)))
-                    (merged (firstpick--unique (append seed (unless query initial) results) seen)))
-               (setq candidates merged labels seen preceding nil selected nil)
-               (setf (firstpick--request-delivered pending) t)
-               (refresh))))
-         (start (pending)
-           (setf (firstpick--request-timer pending) nil)
-           (when (and (active-p pending) (buffer-live-p origin))
-             (condition-case err
-                 (with-current-buffer origin
-                   (let ((reply (lambda (results) (deliver pending results))))
-                     (setf (firstpick--request-cancel pending)
-                           (if query (funcall provider (firstpick--request-text pending) reply)
-                             (funcall provider reply)))
-                     (unless (active-p pending) (firstpick--stop pending))))
-               (error (message "Firstpick provider failed: %s" (error-message-string err))))))
-         (schedule (text updated)
-           (let ((old request) (pending (make-firstpick--request :text text)))
-             (setq request pending)
-             (firstpick--stop old)
-             (when (and updated (active-p pending)) (refresh))
-             (when (active-p pending)
-               (setf (firstpick--request-timer pending) (run-with-idle-timer 0 nil #'start pending)))))
-         (changed (&rest _)
-           (let ((text (input)))
-             (unless (equal text (firstpick--request-text request))
-               (let ((updated (not (equal candidates seed))))
-                 (setq preceding (or labels preceding)
-                       selected (and preceding (gethash text preceding) text)
-                       candidates seed labels nil)
-                 (schedule text updated)))))
-         (forget-preceding ()
-           (setq preceding nil))
-         (setup ()
-           (when (eq minibuffer-completion-table table)
-             (setq buffer (current-buffer))
-             (when query
-               (add-hook 'after-change-functions #'changed nil t)
-               (add-hook 'post-command-hook #'forget-preceding 90 t))
-             (schedule (when query (input)) nil))))
-      (unwind-protect
-          (progn
-            (setq seed (firstpick--seed state context initial) candidates seed)
-            (let ((choice (minibuffer-with-setup-hook #'setup
-                            (completing-read prompt table nil t))))
-              (unless (current-p)
-                (user-error "Firstpick source changed during selection"))
-              (unless (or (member choice candidates) (and selected (equal choice selected)))
-                (user-error "Choose an exact Firstpick candidate"))
-              (firstpick--remember state context choice)
-              choice))
-        (setq live nil)
-        (when (and query (buffer-live-p buffer))
-          (with-current-buffer buffer
-            (remove-hook 'after-change-functions #'changed t)
-            (remove-hook 'post-command-hook #'forget-preceding t)))
-        (firstpick--stop request)
-        (when (and (zerop (cl-decf (firstpick--source-active state)))
-                   (null (firstpick--source-history state))
-                   (eq state (gethash source firstpick--cache)))
-          (remhash source firstpick--cache))))))
+    (unwind-protect
+        (let ((seed (firstpick--seed state context initial)))
+          (setf (firstpick--session-seed session) seed
+                (firstpick--table-state-candidates table-state) seed)
+          (let* ((choice (minibuffer-with-setup-hook (lambda () (firstpick--attach session table))
+                           (completing-read prompt table nil t)))
+                 (pending (firstpick--table-state-pending-choice table-state)))
+            (unless (firstpick--current-p session)
+              (user-error "Firstpick source changed during selection"))
+            (unless (or (member choice (firstpick--table-state-candidates table-state))
+                        (and pending (equal choice pending)))
+              (user-error "Choose an exact Firstpick candidate"))
+            (firstpick--remember state context choice)
+            choice))
+      (firstpick--close session))))
 
 (provide 'firstpick)
 ;;; firstpick.el ends here

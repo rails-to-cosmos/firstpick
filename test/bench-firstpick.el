@@ -69,7 +69,12 @@ Measure searching for QUERY and verify that the reader selects CHOICE."
          (matches (last candidates 10))
          (query (substring (car matches) 0 -1))
          (state (make-firstpick--source :generation 1))
-         pages deliveries searches)
+         (half (/ firstpick-bench--page-size 2))
+         (history (cl-loop for label in initial for i from 0
+                           collect (cons (if (< i half) 'other 'here) label)))
+         (warm-state (make-firstpick--source :generation 1 :history history))
+         (warm-page (append (nthcdr half initial) (take half initial)))
+         pages warm-pages deliveries searches)
     (dotimes (_ repeats)
       (garbage-collect)
       (push (firstpick-bench--verified
@@ -77,11 +82,17 @@ Measure searching for QUERY and verify that the reader selects CHOICE."
              (firstpick-bench--measure (lambda () (firstpick--seed state 'fundamental-mode candidates))))
             pages)
       (garbage-collect)
+      (push (firstpick-bench--verified
+             "Remembered page" warm-page
+             (firstpick-bench--measure (lambda () (firstpick--seed warm-state 'here candidates))))
+            warm-pages)
+      (garbage-collect)
       (cl-destructuring-bind (delivery search)
           (firstpick-bench--minibuffer initial candidates query (car matches))
         (push (firstpick-bench--verified "Delivery" candidates delivery) deliveries)
         (push (firstpick-bench--verified "Prefix search" matches search) searches)))
     (list (firstpick-bench--record "first-page" size initial pages)
+          (firstpick-bench--record "remembered-page" size warm-page warm-pages)
           (firstpick-bench--record "delivery" size candidates deliveries)
           (firstpick-bench--record "prefix-search" size matches searches))))
 

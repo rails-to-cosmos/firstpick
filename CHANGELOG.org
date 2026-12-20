@@ -2,6 +2,17 @@
 
 * Unreleased
 
+* 0.1.0.0.20261220.3
+
+** Added
+
+- =make bench= measures first-page preparation with 100 remembered choices across two contexts.
+
+** Fixed
+
+- =firstpick-read= keeps processing input after a listener or cancellation function fails and releases the prompt on quit.
+- =firstpick-read= disconnects obsolete callbacks and protects remembered choices from changes to displayed strings.
+
 * 0.1.0.0.20261220.2
 
 ** Added
