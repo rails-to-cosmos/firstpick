@@ -1,0 +1,12 @@
+#+title: Firstpick changelog
+
+* Unreleased
+
+* 0.1.0.0.20261220.1
+
+** Added
+
+- =firstpick-read= offers context-ranked candidates while the full collection loads.
+- =firstpick-after-update-hook= notifies listeners after candidate delivery.
+- =firstpick-clear-cache= clears session history.
+- =make check= enforces picker work contracts and runs =make bench= workloads.
