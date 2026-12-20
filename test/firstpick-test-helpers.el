@@ -9,9 +9,10 @@
 (require 'ert)
 (require 'firstpick)
 
-(defun firstpick-test--session (source provider inspect &optional initial)
+(defun firstpick-test--session (source provider inspect &optional initial &rest options)
   "Read SOURCE with PROVIDER and run INSPECT inside the minibuffer.
-Offer INITIAL or a single seed.  Pass INSPECT a function to fire the timer."
+Offer INITIAL or a single seed and forward OPTIONS to `firstpick-read'.
+Pass INSPECT a function that fires the latest idle timer once."
   (let ((overriding-terminal-local-map (make-sparse-keymap))
         start result failure)
     (define-key overriding-terminal-local-map [f10] 'firstpick-test--open-command)
@@ -19,13 +20,15 @@ Offer INITIAL or a single seed.  Pass INSPECT a function to fire the timer."
     (cl-letf (((symbol-function 'firstpick-test--open-command)
                (lambda ()
                  (interactive)
-                 (setq result (firstpick-read "Pick: " source 1 provider
-                                              :initial (or initial '("seed"))))))
+                 (setq result (apply #'firstpick-read "Pick: " source 1 provider
+                                     :initial (or initial '("seed")) options))))
               ((symbol-function 'firstpick-test--inspect-command)
                (lambda ()
                  (interactive)
                  (condition-case err
-                     (progn (should (minibufferp)) (funcall inspect start))
+                     (progn
+                       (should (minibufferp))
+                       (funcall inspect (lambda () (funcall (prog1 start (setq start nil))))))
                    (error (setq failure err) (abort-recursive-edit)))))
               ((symbol-function 'run-with-idle-timer)
                (lambda (_seconds _repeat fn &rest args)

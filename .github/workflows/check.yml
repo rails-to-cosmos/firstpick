@@ -20,3 +20,9 @@ jobs:
           emacs --version
       - name: Test source and compiled code and report performance
         run: make test check
+      - name: Verify the interactive completion cycle
+        run: make bench-interaction
+      - name: Replay context ranking
+        run: make bench-ranking
+      - name: Verify query delivery
+        run: make bench-query

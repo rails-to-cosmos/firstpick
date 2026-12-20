@@ -2,6 +2,16 @@
 
 * Unreleased
 
+* 0.1.0.0.20261220.2
+
+** Added
+
+- =test/bench-glance.py= verifies Open link, Overview and Materialize through the org-glance keyboard benchmark.
+- =make bench-wasm= compares prefix search and update costs with an optional WebAssembly index.
+- =firstpick-read= accepts an experimental =:query t= provider for searches beyond the first page.
+- =make bench-ranking= compares context recency with a frequency-based alternative.
+- =make bench-interaction= measures first use, warm prompts and a changed source in terminal Emacs.
+
 * 0.1.0.0.20261220.1
 
 ** Added

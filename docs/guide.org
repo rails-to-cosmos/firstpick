@@ -1,0 +1,183 @@
+#+title: Firstpick guide
+
+* Try it
+
+Use Emacs 29.1 or later. From this checkout run =emacs -Q -l ./firstpick.el=.
+Evaluate the following form with =M-:= or in a Lisp buffer.
+
+#+begin_src emacs-lisp
+(let ((firstpick-cache-size 2))
+  (firstpick-read
+   "Jump to: " 'demo 1
+   (lambda (deliver)
+     (let ((timer (run-at-time 1 nil deliver
+                               '("Release checklist" "Meeting notes"
+                                 "Project log" "Travel plans"))))
+       (apply-partially #'cancel-timer timer)))
+   :initial '("Meeting notes" "Project log")))
+#+end_src
+
+Try typing =Travel= before the timer fires. After one second, press
+=TAB= to complete =Travel plans= and press =RET=. Run the form again in
+the same buffer.
+Your choice should now be available immediately. Use =C-g= to cancel.
+Run =M-x firstpick-clear-cache= to forget the session's choices.
+
+* Provider contract
+
+- Give each collection its own stable source key. Include graph identity and
+  picker type, and include filters that change eligibility.
+- Change the generation whenever membership or labels change. Initial strings
+  must be valid choices for that generation. Use unique labels to disambiguate
+  objects with the same title.
+- Supply cheap initial candidates. By default the provider receives a callback for the
+  full list of strings. Start work and return promptly. Return a zero-argument
+  cleanup function when work can be cancelled.
+- Use =:context= to group related modes or separate projects. Keep contexts
+  small and stable. Choice history lives in the Emacs process.
+
+After changing the candidate list, Firstpick runs
+=firstpick-after-update-hook= with the minibuffer current and no arguments.
+A listener can request redisplay. The frontend determines when its list
+changes on screen.
+
+The example uses a timer to simulate I/O. Expensive work in a timer still
+blocks the Emacs event loop. A subprocess or an asynchronous WASM worker can
+perform the work and deliver results on the Emacs side.
+
+** Experimental query provider
+
+Use =:query t= when delivering all labels would block input. Firstpick calls
+the provider with the current minibuffer text and a delivery callback.
+Return all eligible matches for that text, including choices outside the
+initial page. For empty input, the provider can leave the request pending
+and return promptly. Broad queries can still produce expensive deliveries.
+Return a cancellation function to stop obsolete work.
+
+#+begin_src emacs-lisp
+(let ((items '("Release checklist" "Meeting notes" "Travel plans")))
+  (firstpick-read
+   "Jump to: " 'search-demo 1
+   (apply-partially
+    (lambda (labels query deliver)
+      (funcall deliver (all-completions query labels)))
+    items)
+   :initial '("Meeting notes") :query t))
+#+end_src
+
+The example uses a synchronous prefix search on three labels. Match the
+provider to the caller's completion style. A prefix filter can omit valid
+substring or Orderless matches. When no safe filter exists, use the default
+full delivery. For large inputs, move expensive search off the Emacs thread.
+
+* Development
+
+- =make test= runs source ERT tests.
+- =make check= runs checkdoc, compiles in a temporary directory with warnings
+  treated as errors, runs compiled ERT and reports benchmark samples.
+- ~make check EMACS=/path/to/emacs~ selects another Emacs executable.
+- =eask run command test= runs the source suite through Eask.
+- With the sibling ELPA tools installed, ~make package DEV=1~ builds a local
+  development archive using [[file:../packages.json][the package manifest]].
+
+See the [[file:system-design/2026-12-20-firstpick-system-design.md][design walkthrough]] and [[file:../CHANGELOG.org][changelog]].
+
+** Performance checks
+
+Run =make test check= before release. [[file:../.github/workflows/check.yml][CI]] runs the same command on pushes
+and pull requests. The [[file:../test/test-firstpick.el][work contracts]] reject a scan past the first page,
+allocation growth with the input size and excess duplicate handling during
+delivery. The [[file:../test/bench-firstpick.el][benchmark]] checks the ordered results of first-page preparation,
+full delivery and prefix search at 100 and 100,000 candidates.
+
+To compare a runtime change, run the current driver twice with the same
+Emacs executable. Set =BASE= to the starting revision.
+
+#+begin_src sh
+make bench BASE=HEAD > before.json
+make bench > after.json
+#+end_src
+
+Each JSON report includes the Emacs version, page size, ordered fingerprints
+and per-sample elapsed time, collection count and GC time. The default is
+seven samples. Set =FIRSTPICK_BENCH_SAMPLES= to override it. Compare the same
+workloads and sizes. Investigate changed results before interpreting latency.
+Machine load affects timing. CI enforces work and correctness contracts.
+
+** Terminal interaction
+
+Run =make bench-interaction= on a POSIX host with Python 3 and Emacs.
+The [[file:../test/bench-interaction.py][driver]] opens a separate terminal Emacs and uses built-in Icomplete.
+It types before delivery and accepts a result after the list expands.
+The [[file:../test/bench-interaction.el][probe]] checks the selected ID, first page, full order and membership
+on first use, warm repeats and a generation change.
+
+#+begin_src sh
+python3 test/bench-interaction.py --size 1000 --samples 5
+#+end_src
+
+The [[file:system-design/2026-12-20-firstpick-system-design.md][walkthrough]] describes the timestamps and the synthetic edit.
+
+Run =make bench-query= for the same interaction with query delivery.
+The fixture leaves empty input pending. For a single match beyond the
+initial page, it scans all labels with =all-completions= and delivers the
+match. Compare both modes with =--size 100000 --samples 3= and add
+=--query= for the second run.
+
+** Ranking replay
+
+Run =make bench-ranking= to compare the current recency policy with a
+frequency experiment on the same synthetic choices. Both policies use the
+same five history slots. The [[file:../test/bench-ranking.el][replay]] reports first-page hits, first-position
+hits and estimated keys for accepted choices. It excludes cancelled prompts.
+
+The model counts one key per row from the first position and one for =RET=.
+For a miss, it counts the full ASCII label and =RET=. It excludes time spent
+waiting for the provider. These counts describe the fixture and navigation
+model. They do not predict how often a particular user types or scrolls.
+
+The default run uses Org mode and the Magit status mode symbol. Loading
+Magit before the driver exercises the real mode. History carries over
+between scenarios. Two cancelled prompts contribute no choices or keys.
+
+| Policy                    | First page | First position | Estimated keys |
+|---------------------------+------------+----------------+----------------|
+| Context recency           |      21/26 |           7/26 |             72 |
+| Frequency, then recency   |      21/26 |           7/26 |             74 |
+
+Frequency saved three keys on repeats and one on context switches. It cost
+five extra keys after preferences changed and one in the last scenario.
+This replay supports keeping context recency as the default.
+
+** Optional WebAssembly benchmark
+
+Build [[https://github.com/rails-to-cosmos/wasm-runtime][wasm-runtime]] with its native module, then run the
+[[file:../test/bench-wasm.el][provider comparison]] in a separate Emacs process.
+
+#+begin_src sh
+make bench-wasm WASM_RUNTIME_DIR=../wasm-runtime
+#+end_src
+
+The benchmark checks ordered prefix matches before and after a batch edit.
+It includes encoding the [[file:../test/bench-wasm.wat][WebAssembly index]], transferring IDs and looking up
+labels in Emacs. Firstpick itself requires only Emacs.
+
+** Optional org-glance keyboard benchmark
+
+Use the org-glance picker performance worktree with its terminal benchmark,
+installed dependencies and a Vertico source directory. Run both commands
+with the same Emacs executable and options.
+
+#+begin_src sh
+driver=../org-glance-picker-performance/tools/bench-picker-terminal.py
+python3 "$driver" --vertico "$VERTICO" --size 1000 --samples 5
+python3 test/bench-glance.py "$driver" --vertico "$VERTICO" --size 1000 --samples 5
+#+end_src
+
+The [[file:../test/bench-glance.py][driver]] opens disposable graphs in separate terminal Emacs processes.
+Compare =phases.display.ms= from command entry and =phases.input.ms=
+through the refreshed query. Check ordered source fingerprints and decode
+counts for each scenario. The [[file:../test/bench-glance.el][adapter]] limits the initial page to 100 and
+searches the caller's full collection after input. It exercises only the
+fixture's literal substring searches and exact choices. Overview also
+accepts empty input in org-glance. This adapter omits that shortcut.

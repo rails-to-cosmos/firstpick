@@ -1,0 +1,49 @@
+#+title: Firstpick roadmap
+
+* Scope
+
+Firstpick supplies candidates to =completing-read=. The caller owns source
+identity, eligibility and generation changes. The frontend owns display and
+selection. Keep frontend-specific checks in integration tests.
+
+* Current core
+
+- Offer up to 100 candidates by default. Show recent choices from the current context
+  first, then other recent choices. Fill remaining slots from the caller's initial list.
+- Accept one delivery per prompt or per query. Preserve input and candidate
+  order, ignore stale deliveries and cancel pending work on exit.
+- Keep history in memory. See the [[file:guide.org::*Provider contract][provider contract]] and [[file:system-design/2026-12-20-firstpick-system-design.md][design walkthrough]].
+
+* Milestones
+
+** DONE P0 — Measure the complete interaction
+
+Run =make bench-interaction= for first use, warm prompts and a generation
+change. The [[file:guide.org::*Terminal interaction][terminal benchmark]] verifies selection after delivery. The
+[[file:../test/test-firstpick.el][ERT suite]] covers cancellation and stale responses.
+
+** DONE P1 — Compare context ranking
+
+Keep recency as the default. In the [[file:guide.org::*Ranking replay][synthetic replay]], frequency reduced
+navigation for repeated choices but cost more after a preference change.
+Both policies put 21 of 26 choices on the first page.
+
+** DONE P2 — Search beyond the first page
+
+Use the [[file:guide.org::*Experimental query provider][experimental query provider]] for selective searches. At 100,000
+labels, warm median time from command entry through refresh fell from 90.5 to 2.6 ms on
+Emacs 31.2 and from 860 to 15.6 ms on 29.2. The [[file:../test/test-firstpick.el][tests]] cover stale
+replies and a frontend that preserves selection by label.
+
+** DONE P3 — Evaluate an optional WASM provider
+
+Keep Lisp as the default. In the [[file:guide.org::*Optional WebAssembly benchmark][provider comparison]], WebAssembly sped
+up selective queries on Emacs 29.2. Index construction and broad queries
+cost more on both versions. The experiment remains available in tests.
+
+** DONE P4 — Validate with org-glance
+
+The [[file:guide.org::*Optional org-glance keyboard benchmark][keyboard benchmark]] exercises Open link (=C-x j j=), Overview (=C-x j o=)
+and Materialize (=C-x j m=) through Transient. The caller prepares the full
+collection before invoking Firstpick. Reducing that cost requires a change
+in org-glance. Keep the adapter in tests.

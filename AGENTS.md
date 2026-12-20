@@ -14,4 +14,4 @@ Repeat noisy measurements on an idle host. Record candidate counts, ordering,
 latency and garbage collection in the review. Resolve unexplained regressions
 before release. Update a work contract only when its intended behavior changes.
 
-See [the development guide](README.org#development) and [roadmap](ROADMAP.org).
+See [the development guide](docs/guide.org#development) and [roadmap](docs/roadmap.org).
