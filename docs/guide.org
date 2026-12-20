@@ -39,9 +39,14 @@ Run =M-x firstpick-clear-cache= to forget the session's choices.
 After changing the candidate list, Firstpick runs
 =firstpick-after-update-hook= with the minibuffer current and no arguments.
 A listener can request redisplay. The frontend determines when its list
-changes on screen. If a listener or cancellation function signals an error
-or quit, Firstpick keeps the prompt usable. Pressing =C-g= still cancels
-the prompt. Providers should release callbacks when work ends.
+changes on screen. A listener that signals an error or quit stops the
+remaining listeners for that update. Firstpick reports the failure and
+keeps processing input. Cancellation failures also leave the prompt usable.
+Pressing =C-g= still cancels the prompt.
+
+If startup fails before delivery, Firstpick ignores later replies from
+that request. After delivery, it releases the cancellation function
+without calling it. Providers should release callbacks when work ends.
 
 The example uses a timer to simulate I/O. Expensive work in a timer still
 blocks the Emacs event loop. A subprocess or an asynchronous WASM worker can

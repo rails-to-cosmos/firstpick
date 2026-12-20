@@ -2,6 +2,12 @@
 
 * Unreleased
 
+* 0.1.0.0.20261220.4
+
+** Fixed
+
+- =firstpick-read= ignores late replies after provider startup fails and releases cancellation functions when delivery succeeds.
+
 * 0.1.0.0.20261220.3
 
 ** Added

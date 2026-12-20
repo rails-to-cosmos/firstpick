@@ -1,6 +1,6 @@
 ;;; firstpick.el --- Lazy completion with remembered choices -*- lexical-binding: t; -*-
 
-;; Version: 0.1.0.0.20261220.3
+;; Version: 0.1.0.0.20261220.4
 ;; URL: https://github.com/rails-to-cosmos/firstpick
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: convenience
@@ -26,8 +26,9 @@ as given to `firstpick-read'."
 
 (defvar firstpick-after-update-hook nil
   "Normal hook run in the owning minibuffer after asynchronous updates.
-Run after invalidating Emacs's completion cache.  Report listener errors
-and quits without interrupting the prompt.")
+Run after invalidating Emacs's completion cache.  Report a listener error
+or quit and skip remaining listeners for that update.  Keep the prompt
+active.")
 
 (cl-defstruct firstpick--source generation history (active 0))
 (cl-defstruct firstpick--request text timer cancel delivered connection)
@@ -144,7 +145,8 @@ Record each string in the optional hash table SEEN."
             (firstpick--table-state-pending-choice table) nil
             (firstpick--session-current-labels session) labels
             (firstpick--session-pre-edit-labels session) nil
-            (firstpick--request-delivered request) t)
+            (firstpick--request-delivered request) t
+            (firstpick--request-cancel request) nil)
       (firstpick--disconnect request)
       (firstpick--refresh session))))
 
@@ -164,14 +166,17 @@ Record each string in the optional hash table SEEN."
       (if (and (firstpick--active-p session request) (buffer-live-p origin))
           (condition-case err
               (with-current-buffer origin
-                (let ((provider (firstpick--session-provider session))
-                      (reply (firstpick--reply connection)))
-                  (setf (firstpick--request-cancel request)
-                        (if (firstpick--session-query session)
-                            (funcall provider (firstpick--request-text request) reply)
-                          (funcall provider reply)))
-                  (unless (firstpick--active-p session request) (firstpick--stop request))))
-            (error (message "Firstpick provider failed: %s" (error-message-string err))))
+                (let* ((provider (firstpick--session-provider session))
+                       (reply (firstpick--reply connection))
+                       (cancel (if (firstpick--session-query session)
+                                   (funcall provider (firstpick--request-text request) reply)
+                                 (funcall provider reply))))
+                  (unless (firstpick--request-delivered request)
+                    (setf (firstpick--request-cancel request) cancel)
+                    (unless (firstpick--active-p session request) (firstpick--stop request)))))
+            (error
+             (firstpick--disconnect request)
+             (message "Firstpick provider failed: %s" (error-message-string err))))
         (firstpick--disconnect request)))))
 
 (defun firstpick--schedule (session text updated)

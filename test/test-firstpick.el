@@ -72,8 +72,9 @@
     (puthash payload t objects)
     (lambda (deliver) (funcall deliver (list (aref payload 0))))))
 
-(ert-deftest firstpick-retained-table-releases-provider ()
-  (let ((objects (make-hash-table :weakness 'key)) table)
+(defun firstpick-test--capture-table (objects)
+  "Return the table left by a session with a provider tracked by OBJECTS."
+  (let (table)
     (firstpick-test--session
      (make-symbol "source") (firstpick-test--tracked-provider objects)
      (lambda (start)
@@ -82,6 +83,11 @@
        (should (= (hash-table-count objects) 1))
        (insert "result")
        (exit-minibuffer)))
+    table))
+
+(ert-deftest firstpick-retained-table-releases-provider ()
+  (let* ((objects (make-hash-table :weakness 'key))
+         (table (firstpick-test--capture-table objects)))
     (garbage-collect)
     (should (test-completion "result" table))
     (should (zerop (hash-table-count objects)))))
@@ -440,6 +446,72 @@ Return the candidates offered before the provider runs.  Quit if CHOICE is nil."
       (quit nil))
     (should cancelled)
     (should-not (gethash source firstpick--cache))))
+
+(defun firstpick-test--failed-start (query)
+  "Check that a failed provider's reply is inert in QUERY or default mode."
+  (let (reply updated)
+    (firstpick-test--session
+     (make-symbol "source")
+     (lambda (&rest args)
+       (setq reply (car (last args)))
+       (error "Provider startup failed"))
+     (lambda (start)
+       (add-hook 'firstpick-after-update-hook (lambda () (setq updated t)) nil t)
+       (funcall start)
+       (funcall reply '("late"))
+       (should (equal (all-completions "" minibuffer-completion-table) '("seed")))
+       (should-not updated)
+       (insert "seed")
+       (exit-minibuffer))
+     nil :query query)))
+
+(ert-deftest firstpick-provider-start-failure-revokes-reply ()
+  (firstpick-test--failed-start nil))
+
+(ert-deftest firstpick-provider-start-failure-revokes-query-reply ()
+  (firstpick-test--failed-start t))
+
+(defun firstpick-test--completed-request (sync)
+  "Check that a successful request releases its canceller even if SYNC."
+  (let (reply cancelled)
+    (firstpick-test--session
+     (make-symbol "source")
+     (lambda (_text deliver)
+       (if sync (funcall deliver '("result")) (setq reply deliver))
+       (lambda () (setq cancelled t)))
+     (lambda (start)
+       (funcall start)
+       (unless sync (funcall reply '("result")))
+       (should (test-completion "result" minibuffer-completion-table))
+       (should-not (firstpick--request-cancel
+                    (firstpick--session-request firstpick--active-session)))
+       (insert "seed")
+       (exit-minibuffer))
+     nil :query t)
+    (should-not cancelled)))
+
+(ert-deftest firstpick-provider-releases-synchronous-canceller ()
+  (firstpick-test--completed-request t))
+
+(ert-deftest firstpick-provider-releases-asynchronous-canceller ()
+  (firstpick-test--completed-request nil))
+
+(ert-deftest firstpick-provider-cancels-work-superseded-during-startup ()
+  (let (cancelled)
+    (firstpick-test--session
+     (make-symbol "source")
+     (lambda (text _deliver)
+       (when (string-empty-p text)
+         (with-current-buffer (window-buffer (active-minibuffer-window))
+           (insert "seed")))
+       (lambda () (push text cancelled)))
+     (lambda (start)
+       (funcall start)
+       (should (equal cancelled '("")))
+       (funcall start)
+       (exit-minibuffer))
+     nil :query t)
+    (should (equal cancelled '("seed" "")))))
 
 (provide 'test-firstpick)
 ;;; test-firstpick.el ends here

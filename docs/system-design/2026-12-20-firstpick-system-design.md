@@ -41,8 +41,10 @@ If the user quits, the prompt stops accepting deliveries and calls the
 provider's cancellation function when supplied for pending work. A late
 delivery cannot update a later prompt. A changed generation replaces the
 source state. Selection from the obsolete prompt is refused. A provider
-startup error leaves the initial choices available and reports the error in
-Emacs. The next invocation starts its own request.
+startup error before delivery leaves the initial choices available and
+reports the error in Emacs. If the provider saved its callback before
+failing, a later reply through that callback has no effect. A result
+already delivered remains available.
 
 Only accepted choices enter Firstpick's in-memory history. Each source retains
 up to the configured number of context and label pairs. Repeating the same
@@ -61,8 +63,14 @@ session and its request. Firstpick clears both fields on delivery,
 replacement or exit. Emacs can retain recently fired timers for debugging
 without keeping the closed prompt and its candidates alive.
 
+A completed request releases its cancellation function. This also applies
+when a provider delivers synchronously and returns the function afterward.
+A request replaced during startup still needs cancellation if it has yet
+to deliver.
+
 An error or quit from a cancellation function or update listener cannot
-stop the next query. Pressing `C-g` exits the prompt and releases its
+stop the next query. A failing listener skips the rest of the hook for
+that update. Pressing `C-g` exits the prompt and releases its
 source even if cancellation fails. Open the picker again and the previous
 choices are intact. The prompt receives copies of remembered strings so
 a frontend editing a displayed label cannot rewrite history.
