@@ -39,5 +39,12 @@ Pass INSPECT a function that fires the latest idle timer once."
         (quit (signal (car (or failure err)) (cdr (or failure err))))))
     result))
 
+(cl-defmacro firstpick-test--with-session ((start source provider &rest options) &body body)
+  "Run BODY in a minibuffer for SOURCE and PROVIDER with START bound.
+Call START to fire the latest idle timer once.  OPTIONS supplies the
+initial candidates and any remaining arguments to `firstpick-read'."
+  (declare (indent 1) (debug ((symbolp form form &rest form) body)))
+  `(firstpick-test--session ,source ,provider (lambda (,start) ,@body) ,@options))
+
 (provide 'firstpick-test-helpers)
 ;;; firstpick-test-helpers.el ends here

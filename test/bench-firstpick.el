@@ -30,22 +30,20 @@ Measure searching for QUERY and verify that the reader selects CHOICE."
   (let ((firstpick--cache (make-hash-table :test #'equal))
         deliver delivery search selection)
     (setq selection
-          (firstpick-test--session
-           'benchmark (lambda (done) (setq deliver done) nil)
-           (lambda (start)
-             (funcall start)
-             (setq delivery (firstpick-bench--measure
-                             (lambda () (funcall deliver candidates))))
-             (insert query)
-             (setq search (firstpick-bench--measure
-                           (lambda ()
-                             (all-completions (minibuffer-contents-no-properties)
-                                              minibuffer-completion-table))))
-             (setcar delivery (all-completions "" minibuffer-completion-table))
-             (delete-minibuffer-contents)
-             (insert choice)
-             (minibuffer-complete-and-exit))
-           initial))
+          (firstpick-test--with-session
+              (start 'benchmark (lambda (done) (setq deliver done) nil) initial)
+            (funcall start)
+            (setq delivery (firstpick-bench--measure
+                            (lambda () (funcall deliver candidates))))
+            (insert query)
+            (setq search (firstpick-bench--measure
+                          (lambda ()
+                            (all-completions (minibuffer-contents-no-properties)
+                                             minibuffer-completion-table))))
+            (setcar delivery (all-completions "" minibuffer-completion-table))
+            (delete-minibuffer-contents)
+            (insert choice)
+            (minibuffer-complete-and-exit)))
     (unless (equal selection choice)
       (error "Benchmark minibuffer did not return the expected choice"))
     (list delivery search)))

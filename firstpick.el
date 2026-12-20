@@ -1,6 +1,6 @@
 ;;; firstpick.el --- Lazy completion with remembered choices -*- lexical-binding: t; -*-
 
-;; Version: 0.1.0.0.20261220.4
+;; Version: 0.1.0.0.20261220.5
 ;; URL: https://github.com/rails-to-cosmos/firstpick
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: convenience

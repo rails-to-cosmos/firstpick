@@ -2,7 +2,7 @@
 
 [[https://github.com/rails-to-cosmos/firstpick/actions/workflows/check.yml][https://github.com/rails-to-cosmos/firstpick/actions/workflows/check.yml/badge.svg]]
 [[https://github.com/rails-to-cosmos/firstpick/blob/main/firstpick.el][https://img.shields.io/badge/Emacs-29.1%2B-7F5AB6.svg]]
-[[https://github.com/rails-to-cosmos/firstpick/blob/main/CHANGELOG.org][https://img.shields.io/badge/version-0.1.0.0.20261220.4-176B62.svg]]
+[[https://github.com/rails-to-cosmos/firstpick/blob/main/CHANGELOG.org][https://img.shields.io/badge/version-0.1.0.0.20261220.5-176B62.svg]]
 
 Firstpick lets you start typing in Emacs while more completion candidates
 load. By default, it shows up to 100 choices immediately.

@@ -32,19 +32,18 @@
          (history (when state (copy-tree (firstpick--source-history state))))
          page deliver)
     (condition-case err
-        (let ((result (firstpick-test--session
-                       'ranking (lambda (done) (setq deliver done) nil)
-                       (lambda (start)
-                         (setq page (all-completions "" minibuffer-completion-table))
-                         (unless choice
-                           (insert "Rebase")
-                           (abort-recursive-edit))
-                         (unless (member choice page)
-                           (funcall start)
-                           (funcall deliver firstpick-bench-ranking--items))
-                         (insert choice)
-                         (minibuffer-complete-and-exit))
-                       firstpick-bench-ranking--items)))
+        (let ((result (firstpick-test--with-session
+                          (start 'ranking (lambda (done) (setq deliver done) nil)
+                                 firstpick-bench-ranking--items)
+                        (setq page (all-completions "" minibuffer-completion-table))
+                        (unless choice
+                          (insert "Rebase")
+                          (abort-recursive-edit))
+                        (unless (member choice page)
+                          (funcall start)
+                          (funcall deliver firstpick-bench-ranking--items))
+                        (insert choice)
+                        (minibuffer-complete-and-exit))))
           (unless (and choice (equal result choice))
             (error "Unexpected replay choice: %S" result)))
       (quit (when choice (signal (car err) (cdr err)))))

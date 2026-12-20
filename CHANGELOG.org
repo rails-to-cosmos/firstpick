@@ -2,6 +2,12 @@
 
 * Unreleased
 
+* 0.1.0.0.20261220.5
+
+** Changed
+
+- Tests and benchmarks now use =firstpick-test--with-session= to run minibuffer interactions with controlled timer delivery.
+
 * 0.1.0.0.20261220.4
 
 ** Fixed
